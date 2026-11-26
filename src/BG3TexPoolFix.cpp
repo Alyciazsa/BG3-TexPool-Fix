@@ -103,8 +103,6 @@ void InstallOnAttach(HMODULE hModule) noexcept {
     HANDLE hLog = bg3fix::OpenLogFile(gLogPath, true);
 
     bg3fix::LoadTexPoolConfig(hModule, gConfig);
-    bg3fix::VramSnapshot vram{};
-    bg3fix::QueryLiveVramSnapshot(vram);
 
     const HMODULE hExe = GetModuleHandleW(nullptr);
     const uint64_t base = reinterpret_cast<uint64_t>(hExe);
@@ -166,14 +164,6 @@ void InstallOnAttach(HMODULE hModule) noexcept {
     buf.PutWideAsAscii(exeName);
     buf.PutStr(" Mode=UniversalAOB_DynamicVRAM CreateCacheRVA=");
     buf.PutHex(resolved.fnCreateCache - base);
-    buf.PutStr(" TotalVRAMMiB=");
-    buf.PutDec(vram.totalDedicatedBytes >> 20);
-    buf.PutStr(" BudgetMiB=");
-    buf.PutDec(vram.budgetBytes >> 20);
-    buf.PutStr(" UsedMiB=");
-    buf.PutDec(vram.currentUsageBytes >> 20);
-    buf.PutStr(" FreeMiB=");
-    buf.PutDec(vram.availableBytes >> 20);
     buf.PutStr(" EnableMod=");
     buf.PutDec(gConfig.enabled ? 1 : 0);
     buf.PutStr(" IniOverrideMiB=");
