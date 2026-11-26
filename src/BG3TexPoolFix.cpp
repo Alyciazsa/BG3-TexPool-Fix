@@ -37,18 +37,46 @@ int32_t __fastcall DetourCreateCache(
     const uint64_t targetBytes = bg3fix::ComputeTargetCacheBytes(
         origBytes, liveVram, gConfig.iniOverrideMiB, gConfig.enabled);
 
-    bg3fix::GraniteCacheDescriptor modDesc = *desc;
-    modDesc.cacheSizeInBytes = targetBytes;
-
-    int32_t rc = gOrigCreateCache(ctx, &modDesc, outCache);
+    constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+    uint64_t tryBytes = targetBytes;
+    int32_t rc = -1;
     bool fellBack = false;
-    if (rc != 0 && targetBytes != origBytes) {
-        fellBack = true;
-        gFallbacks.fetch_add(1, std::memory_order_relaxed);
+
+    while (tryBytes > origBytes) {
+        bg3fix::GraniteCacheDescriptor modDesc = *desc;
+        modDesc.cacheSizeInBytes = tryBytes;
+        rc = gOrigCreateCache(ctx, &modDesc, outCache);
+        if (rc == 0) {
+            break;
+        }
+
+        HANDLE hStepLog = bg3fix::OpenLogFile(gLogPath, false);
+        if (hStepLog != INVALID_HANDLE_VALUE) {
+            bg3fix::LogBuffer sbuf;
+            sbuf.PutTimestamp();
+            sbuf.PutStr("[STEP_DOWN] FailedBudgetMiB=");
+            sbuf.PutDec(tryBytes >> 20);
+            sbuf.PutStr(" rc=");
+            sbuf.PutDec(static_cast<uint64_t>(static_cast<uint32_t>(rc)));
+            sbuf.PutStr("\r\n");
+            sbuf.FlushToFile(hStepLog);
+            CloseHandle(hStepLog);
+        }
+
+        const uint64_t step = (tryBytes <= origBytes + 1024ULL * kMiB) ? (256ULL * kMiB) : (512ULL * kMiB);
+        tryBytes = (tryBytes > origBytes + step) ? (tryBytes - step) : origBytes;
+    }
+
+    if (rc != 0) {
+        if (targetBytes > origBytes) {
+            fellBack = true;
+            gFallbacks.fetch_add(1, std::memory_order_relaxed);
+        }
+        tryBytes = origBytes;
         rc = gOrigCreateCache(ctx, desc, outCache);
     }
 
-    if (targetBytes != origBytes || fellBack) {
+    if (tryBytes > origBytes || fellBack) {
         if (!fellBack && rc == 0) {
             gCachesExpanded.fetch_add(1, std::memory_order_relaxed);
         }
@@ -68,7 +96,7 @@ int32_t __fastcall DetourCreateCache(
             buf.PutStr(" OrigBudgetMiB=");
             buf.PutDec(origBytes >> 20);
             buf.PutStr(" NewBudgetMiB=");
-            buf.PutDec((fellBack ? origBytes : targetBytes) >> 20);
+            buf.PutDec(tryBytes >> 20);
 
             if (rc == 0 && outCache && *outCache) {
                 uint32_t tx = 0, ty = 0, sl = 0;
