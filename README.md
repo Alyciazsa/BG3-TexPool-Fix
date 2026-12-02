@@ -43,7 +43,8 @@ Place `BG3TexPoolFix.ini` next to `08_BG3TexPoolFix.dll` in `bin\NativeMods\`:
 EnableMod=1
 CacheSizeMB=0
 ```
-(`CacheSizeMB=0` uses live `QueryVideoMemoryInfo` dynamic sizing; set `>= 256` to override, clamped up to `8192`).
+- `CacheSizeMB=0` (default): automatic dynamic sizing (`35%` of live free VRAM, capped at `6144 MiB` / `6 GiB`).
+- Manual override: set `CacheSizeMB=10240` (or `CacheSizeMB=10GB` / `CacheSizeGB=10`), up to `16384 MiB` (`16 GiB`), automatically safety-clamped to `liveFreeVRAM - 1.5 GiB` so BG3 still has headroom for render targets and shaders.
 
 ## Features
 - **Universal AOB scanning** (no hardcoded patch RVAs).

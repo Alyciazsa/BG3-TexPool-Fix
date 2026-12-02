@@ -179,15 +179,23 @@ inline uint64_t ComputeTargetCacheBytes(
     constexpr uint64_t kMiB = 1024ULL * 1024ULL;
     constexpr uint64_t kAlign64MiB = 64ULL * kMiB;
     constexpr uint64_t kMinHeadroom = 1536ULL * kMiB;
-    constexpr uint64_t kHardCap = 6144ULL * kMiB;
+    constexpr uint64_t kHardCap = 6144ULL * kMiB;        // Auto-mode cap (6 GiB)
+    constexpr uint64_t kMaxIniMiB = 16384ULL;            // Manual INI cap (16 GiB)
 
     if (!enabled || origBytes < 256ULL * kMiB) {
         return origBytes;
     }
 
     if (iniOverrideMiB >= 256ULL) {
-        const uint64_t clampedMiB = (iniOverrideMiB > 8192ULL) ? 8192ULL : iniOverrideMiB;
-        const uint64_t overrideBytes = clampedMiB * kMiB;
+        const uint64_t clampedMiB = (iniOverrideMiB > kMaxIniMiB) ? kMaxIniMiB : iniOverrideMiB;
+        uint64_t overrideBytes = clampedMiB * kMiB;
+        // Optional safety guard: prevent manual overrides from exceeding live free VRAM - 1.5 GiB
+        if (vram.availableBytes > kMinHeadroom) {
+            const uint64_t safeMax = (vram.availableBytes - kMinHeadroom) & ~(kAlign64MiB - 1ULL);
+            if (safeMax < overrideBytes) {
+                overrideBytes = safeMax;
+            }
+        }
         return (overrideBytes > origBytes) ? overrideBytes : origBytes;
     }
 
@@ -270,36 +278,45 @@ inline bool ParseUint64Ascii(const char* s, size_t len, uint64_t& outVal) noexce
     return true;
 }
 
-inline void LoadTexPoolConfig(HMODULE hModule, TexPoolConfig& out) noexcept {
+inline bool ParseCacheSizeMiB(const char* s, size_t len, uint64_t& outMiB) noexcept {
+    outMiB = 0;
+    if (!s || len == 0) {
+        return false;
+    }
+    uint64_t val = 0;
+    size_t i = 0;
+    while (i < len && s[i] >= '0' && s[i] <= '9') {
+        val = val * 10ULL + static_cast<uint64_t>(s[i] - '0');
+        ++i;
+    }
+    if (i == 0) {
+        return false;
+    }
+    while (i < len && (s[i] == ' ' || s[i] == '\t')) {
+        ++i;
+    }
+    if (i < len && (s[i] == 'G' || s[i] == 'g')) {
+        val *= 1024ULL;
+    }
+    outMiB = val;
+    return true;
+}
+
+inline void ParseTexPoolConfigBuffer(const char* buf, size_t bytesRead, TexPoolConfig& out) noexcept {
     out = TexPoolConfig{};
-    wchar_t iniPath[MAX_PATH]{};
-    BuildLogPath(hModule, L"BG3TexPoolFix.ini", iniPath);
-    if (iniPath[0] == L'\0') {
+    if (!buf || bytesRead == 0) {
         return;
     }
-
-    HANDLE hFile = CreateFileW(
-        iniPath,
-        GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        nullptr,
-        OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL,
-        nullptr);
-    if (hFile == INVALID_HANDLE_VALUE) {
-        return;
-    }
-
-    char buf[2048]{};
-    DWORD bytesRead = 0;
-    const BOOL ok = ReadFile(hFile, buf, sizeof(buf) - 1, &bytesRead, nullptr);
-    CloseHandle(hFile);
-    if (!ok || bytesRead == 0) {
-        return;
-    }
-    buf[bytesRead] = '\0';
 
     size_t pos = 0;
+    // Strip UTF-8 BOM (EF BB BF) if saved by Notepad or similar editors
+    if (bytesRead >= 3 &&
+        static_cast<uint8_t>(buf[0]) == 0xEF &&
+        static_cast<uint8_t>(buf[1]) == 0xBB &&
+        static_cast<uint8_t>(buf[2]) == 0xBF) {
+        pos = 3;
+    }
+
     while (pos < bytesRead) {
         size_t lineEnd = pos;
         while (lineEnd < bytesRead && buf[lineEnd] != '\r' && buf[lineEnd] != '\n') {
@@ -328,14 +345,48 @@ inline void LoadTexPoolConfig(HMODULE hModule, TexPoolConfig& out) noexcept {
                     ParseUint64Ascii(buf + vs, ve - vs, num)) {
                     out.enabled = (num != 0);
                 } else if (AsciiEqualNoCase(buf + ks, ke - ks, "CacheSizeMB") &&
-                           ParseUint64Ascii(buf + vs, ve - vs, num)) {
+                           ParseCacheSizeMiB(buf + vs, ve - vs, num)) {
                     out.iniOverrideMiB = num;
+                } else if (AsciiEqualNoCase(buf + ks, ke - ks, "CacheSizeGB") &&
+                           ParseUint64Ascii(buf + vs, ve - vs, num)) {
+                    out.iniOverrideMiB = num * 1024ULL;
                 }
             }
         }
 
         pos = lineEnd + 1;
     }
+}
+
+inline void LoadTexPoolConfig(HMODULE hModule, TexPoolConfig& out) noexcept {
+    out = TexPoolConfig{};
+    wchar_t iniPath[MAX_PATH]{};
+    BuildLogPath(hModule, L"BG3TexPoolFix.ini", iniPath);
+    if (iniPath[0] == L'\0') {
+        return;
+    }
+
+    HANDLE hFile = CreateFileW(
+        iniPath,
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return;
+    }
+
+    char buf[2048]{};
+    DWORD bytesRead = 0;
+    const BOOL ok = ReadFile(hFile, buf, sizeof(buf) - 1, &bytesRead, nullptr);
+    CloseHandle(hFile);
+    if (!ok || bytesRead == 0) {
+        return;
+    }
+    buf[bytesRead] = '\0';
+    ParseTexPoolConfigBuffer(buf, static_cast<size_t>(bytesRead), out);
 }
 
 } // namespace bg3fix

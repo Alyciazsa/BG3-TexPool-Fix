@@ -35,7 +35,9 @@ bool TestComputeTargetCacheBytes() {
         { 2048ULL * kMiB, { 16384ULL * kMiB, 15500ULL * kMiB, 500ULL * kMiB, 15000ULL * kMiB }, 0, true,  5248ULL * kMiB, "16GB GPU clean desktop -> 5248M" },
         { 2048ULL * kMiB, { 24576ULL * kMiB, 23500ULL * kMiB, 1500ULL * kMiB, 22000ULL * kMiB }, 0, true, 6144ULL * kMiB, "24GB GPU clamped at 6144M" },
         { 2048ULL * kMiB, { 16384ULL * kMiB, 15500ULL * kMiB, 500ULL * kMiB, 15000ULL * kMiB }, 4096, true, 4096ULL * kMiB, "INI override 4096M" },
-        { 2048ULL * kMiB, { 16384ULL * kMiB, 15500ULL * kMiB, 500ULL * kMiB, 15000ULL * kMiB }, 99999, true, 8192ULL * kMiB, "INI override clamped to 8192M" },
+        { 2048ULL * kMiB, { 24576ULL * kMiB, 23500ULL * kMiB, 1500ULL * kMiB, 22000ULL * kMiB }, 10240, true, 10240ULL * kMiB, "24GB GPU INI override 10240M (10GB)" },
+        { 2048ULL * kMiB, { 24576ULL * kMiB, 23500ULL * kMiB, 1500ULL * kMiB, 22000ULL * kMiB }, 99999, true, 16384ULL * kMiB, "24GB GPU INI override clamped to 16384M" },
+        { 2048ULL * kMiB, { 16384ULL * kMiB, 15500ULL * kMiB, 500ULL * kMiB, 15000ULL * kMiB }, 99999, true, 13440ULL * kMiB, "16GB GPU INI override safety-clamped to free-1.5G (13440M)" },
     };
 
     for (const auto& c : cases) {
@@ -46,6 +48,34 @@ bool TestComputeTargetCacheBytes() {
         }
     }
     std::printf("PASS: Dynamic-at-creation ComputeTargetCacheBytes & INI matrix\n");
+    return true;
+}
+
+bool TestIniParser() {
+    bg3fix::TexPoolConfig cfg{};
+
+    const char bomIni[] = "\xEF\xBB\xBF" "CacheSizeMB=10240\r\nEnableMod=1\r\n";
+    bg3fix::ParseTexPoolConfigBuffer(bomIni, sizeof(bomIni) - 1, cfg);
+    if (!cfg.enabled || cfg.iniOverrideMiB != 10240ULL) {
+        std::printf("FAIL: UTF-8 BOM INI parse\n");
+        return false;
+    }
+
+    const char gbSuffixIni[] = "[Settings]\nCacheSizeMB = 10GB\n";
+    bg3fix::ParseTexPoolConfigBuffer(gbSuffixIni, sizeof(gbSuffixIni) - 1, cfg);
+    if (!cfg.enabled || cfg.iniOverrideMiB != 10240ULL) {
+        std::printf("FAIL: CacheSizeMB=10GB parse\n");
+        return false;
+    }
+
+    const char gbKeyIni[] = "CacheSizeGB=10\nEnableMod=0\n";
+    bg3fix::ParseTexPoolConfigBuffer(gbKeyIni, sizeof(gbKeyIni) - 1, cfg);
+    if (cfg.enabled || cfg.iniOverrideMiB != 10240ULL) {
+        std::printf("FAIL: CacheSizeGB=10 parse\n");
+        return false;
+    }
+
+    std::printf("PASS: INI parser (UTF-8 BOM, CacheSizeMB=10240, 10GB suffix, CacheSizeGB=10, EnableMod)\n");
     return true;
 }
 
@@ -143,6 +173,7 @@ bool TestRealBinary(const std::string& exePath) {
 
 int main(int argc, char** argv) {
     if (!TestComputeTargetCacheBytes()) return 1;
+    if (!TestIniParser()) return 1;
     if (!TestTrampolineAndTelemetry()) return 1;
     if (!TestLiveDxgiVram()) return 1;
 
